@@ -74,6 +74,10 @@ To find each organization's job board after editing your list, run `python -m hq
 
 **Relevance score (0–100, free and instant).** The posting is split into requirement lines, and each line is matched against every fact in your profile with a sentence-embedding model (`all-MiniLM-L6-v2`). The score averages how well your experience covers the posting's strongest half of its requirements, so long postings don't score higher just for being long. Company-values text, locations and intro lines are excluded. The score measures how closely the wording overlaps with your bullets, not how much you'd want the job, so use it to sort and the Claude review to decide.
 
+**Keyword matching.** On top of the embeddings, a line gets a bonus when one of your bullets contains a large share of its specific words, weighted by how rare each word is across your postings (tf-idf), so "ETL" or "Statcast" counts and "experience" doesn't (`hq/lexical.py`).
+
+**Line labels and the line classifier.** Each line on a job page has a ✅ counts / 🚫 doesn't count toggle. Your label applies wherever that line appears and takes effect immediately. Once you've labeled 150 lines (at least 25 of each kind), a logistic regression on each line's embedding and wording is trained and evaluated with cross-validation grouped by job. It replaces the built-in rules for deciding which lines count only if it beats them on postings it hasn't seen. It retrains every 25 labels and with the daily check, and its status is on the What's stored tab (`hq/line_model.py`).
+
 **Level and salary (free).** The experience level (Intern, Entry, Mid, Senior, Lead/Manager, Director+, or Unclear) is read from the title, or else from the years of experience the posting asks for. Salary is detected from the posting ("$70,000 - $90,000 annually" becomes `$70,000–$90,000/yr`; budget figures are ignored), and you can edit it.
 
 **Claude fit review (one request on your Claude plan, on demand).** Claude reads the posting and your whole bullet bank and returns:
@@ -173,6 +177,7 @@ python -m hq.collect                 # check job boards and keyword searches now
 python -m hq.job_boards discover     # find organizations' job boards (--redo to re-check all)
 python -m hq.jobs score              # score new jobs (--all to rescore everything)
 python -m hq.review <job id>         # Claude's fit review for one job
+python -m hq.line_model status       # line labels and classifier status (train: retrain now)
 python -m hq.bullet_bank             # sync the Word bullet bank (--force to re-read it)
 python -m hq.resume                  # resume for data/job_description.txt → output/tailored_resume.docx
 python -m hq.cover_letter            # cover letter → output/tailored_cover_letter.docx
@@ -216,6 +221,8 @@ Application-HQ/
 │   ├── cover_letter.py       Cover letter pipeline
 │   ├── jobs.py               Job storage, relevance scoring, level, salary and tracking
 │   ├── review.py             Claude's fit review for a job
+│   ├── lexical.py            Keyword (tf-idf) matching of requirement lines to your bullets
+│   ├── line_model.py         Your line labels and the classifier trained on them
 │   ├── job_sources.py        Reads data/job_sources.md (organizations, searches, filters)
 │   ├── job_boards.py         Finds and reads organizations' public job boards
 │   ├── collect.py            The job check: boards + keyword searches into your list

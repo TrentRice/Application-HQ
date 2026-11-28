@@ -33,6 +33,10 @@ FOLLOW_UP_DAYS = 14  # applied this long ago with no update -> time to follow up
 SIM_LOW = 0.35
 SIM_HIGH = 0.58
 MATCH_FLOOR = 0.40
+# Keyword matching (hq/lexical.py): a fact that covers at least LEX_MIN of a requirement line's specific,
+# idf-weighted terms gets a similarity bonus of LEX_WEIGHT x coverage on top of the embedding similarity.
+LEX_MIN = 0.35
+LEX_WEIGHT = 0.20
 TOP_LINES = 10  # how many matched requirements to show
 # The score averages the posting's strongest half of its requirements (between 5 and 15 lines), so
 # a long posting doesn't score higher just because it has more lines that happen to match.
@@ -312,6 +316,26 @@ TOOL_TERMS = [
 ]
 
 
+def _tool_fact(line: str, profile) -> str:
+    """If the line names a tool you've used (R, Python, SQL, Tableau...), the label of a bullet that uses it."""
+    named = [t for t in TOOL_TERMS + ["R"] if re.search(
+        (r"(?<![A-Za-z])R(?![A-Za-z+])" if t == "R" else r"(?<![A-Za-z])" + re.escape(t) + r"s?(?![A-Za-z])"),
+        line, 0 if t == "R" else re.IGNORECASE)]
+    # "Excel as a relationship builder" is the verb, not the spreadsheet; "TrackMan, Inc. introduced..."
+    # is the company describing itself, not a requirement to use TrackMan
+    if re.match(r"\s*excel\s+(as|at|in|when|by)\b", line, re.IGNORECASE):
+        named = [t for t in named if t != "Excel"]
+    named = [t for t in named if not re.search(re.escape(t) + r",?\s+(inc|llc|ltd|corp)\b", line, re.IGNORECASE)]
+    for tool in named:
+        pattern = r"(?<![A-Za-z])R(?![A-Za-z+])" if tool == "R" else r"(?<![A-Za-z])" + re.escape(tool) + r"(?![A-Za-z])"
+        for section, fact in profile.all_facts():
+            text = fact.source + " " + " ".join(fact.tools) + " " + section.stack
+            if re.search(pattern, text, 0 if tool == "R" else re.IGNORECASE):
+                org = f" · {section.org}" if section.org else ""
+                return f"uses {tool} → {section.title}{org}: {fact.source or fact.what}"
+    return ""
+
+
 def missing_tools(description: str, profile) -> list[str]:
     """Tools/methods named in the posting that appear nowhere in your facts or skill pools."""
     mine = " ".join(
@@ -407,26 +431,204 @@ def _examples():
     return _example_cache
 
 
-def classify_lines(lines: list[str], emb) -> list[str]:
-    """For each line: "" (a requirement), or why it isn't counted:
-    "location", "intro", "company values", or "condition"."""
+# Hiring-process and legal text: how to apply, how pay is set, thank-yous
+_PROCESS = re.compile(
+    r"thank(s| you) for your interest|application status|open positions|explore our|apply (now|today|online|to|for this)|"
+    r"how to apply|submit (your|a) (resume|application)|starting (pay|salary)|pay (for|is|will|range)|"
+    r"(compensation|salary|pay) (is |will be )?(based|determined|depends)|depends on (various|a number of)|"
+    r"job-related factors|peer equity|internal (value|equity)|market (demands|data)|we (will|may) (contact|reach out)|"
+    r"only (selected|qualified) (candidates|applicants)|background (check|screening)|drug (test|screen)|"
+    r"at-will|this (job description|posting) (is|does) not|not (an )?exhaustive|other duties as assigned",
+    re.IGNORECASE)
+_COMPANY_LINE = re.compile(r"\b(llc|l\.l\.c\.|inc\.?|ltd\.?|corp(oration)?|company|co\.)\s*$", re.IGNORECASE)
+_SMALL_WORDS = {"and", "of", "the", "for", "to", "in", "&", "a", "an", "with", "on", "at", "or", "-", "–", "/"}
+# Degree and years-of-experience requirements: checked against your education and work history instead
+_DEGREE = re.compile(r"\b(bachelor'?s?|master'?s?|ph\.?\s?d|doctorate|doctoral|mba|associate'?s degree|"
+                     r"degree|diploma|b\.\s?s\.|m\.\s?s\.|b\.a\.|m\.a\.)\b", re.IGNORECASE)
+_YEARS_REQ = re.compile(r"(?P<n>\d{1,2})\s*\+?\s*(?:(?:-|–|to)\s*\d{1,2}\s*)?\+?\s*years?", re.IGNORECASE)
+_SKILL_HINT = re.compile(
+    r"\b(sql|python|r|excel|tableau|power bi|statistic|model|machine learning|analytics?|data|forecast|"
+    r"programming|software|engineering|research|visuali[sz]|regression|bayesian|cloud|aws|spark)\b", re.IGNORECASE)
+
+
+# Responsibilities start with an instruction ("Partner with...", "Build..."); those describe the job,
+# so they're never treated as company-values text even when they mention teamwork.
+_DUTY_VERB = re.compile(
+    r"^(partner|build|develop|analy[sz]e|support|lead|manage|create|prepare|work|collaborate|design|maintain|"
+    r"conduct|provide|perform|assist|evaluate|monitor|deliver|communicate|present|own|drive|identify|track|"
+    r"report|review|coordinate|research|model|forecast|automate|translate|serve|ensure|oversee|help|use|"
+    r"write|produce|implement|establish|define|apply|assess|recommend|measure|test|train|deploy)\b",
+    re.IGNORECASE)
+
+
+# "Label: value" lines describing the posting itself (schedule and travel are left to the condition check)
+_JOB_DETAILS = re.compile(
+    r"^\s*(reports? to|reporting to|supervisor|manager|department|division|team|job (type|id|code|category|family|level)|"
+    r"employment (type|status)|position (type|status|number)|status|flsa( status)?|exempt|classification|"
+    r"requisition( (id|number|#))?|req(\.|uisition)? ?#|posted|posting date|date posted|closing date|"
+    r"application deadline|start date|work (type|arrangement|model)|workplace type|industry|function)\s*[:\-–—]",
+    re.IGNORECASE)
+# "The New York Yankees are looking for an analyst to join..." / "We're hiring..."
+_POSTING_INTRO = re.compile(r"\b(is|are)\s+(currently\s+)?(looking|seeking|searching|hiring)\b|"
+                            r"\bwe('re| are)\s+hiring\b|\bis\s+hiring\b|\bjoin (the|our) team at\b", re.IGNORECASE)
+
+
+def _is_heading(line: str) -> bool:
+    """Short labels like "Knowledge, Skills, and Experience" or a company name on its own line."""
+    words = line.strip().rstrip(":").split()
+    if not words or len(words) > 7 or line.rstrip().endswith((".", "!", "?")):
+        return False
+    if _COMPANY_LINE.search(line):
+        return True
+    if _SKILL_HINT.search(line):
+        return False  # "Machine Learning Methods and Model Evaluation" is a requirement written in Title Case
+    capitalized = [w for w in words if w.lower() not in _SMALL_WORDS]
+    return bool(capitalized) and all(w[:1].isupper() or not w[:1].isalpha() for w in capitalized)
+
+
+def _education_or_years(line: str) -> str:
+    """'education' or 'years' for short lines that only state a degree or years of experience;
+    lines that also name a skill ("3+ years of SQL and Python") stay as requirements."""
+    words = len(line.split())
+    if words > 16:
+        return ""
+    stripped = _YEARS_REQ.sub(" ", _DEGREE.sub(" ", line))
+    if _SKILL_HINT.search(stripped):
+        return ""
+    if _DEGREE.search(line):
+        return "education"
+    if _YEARS_REQ.search(line) and re.search(r"experience|years? (in|of|with)|required|minimum", line, re.IGNORECASE):
+        return "years"
+    return ""
+
+
+def classify_lines(lines: list[str], emb, learned: bool = True) -> list[str]:
+    """For each line: "" (a requirement), or what it is instead: "location", "intro", "heading",
+    "hiring process", "salary", "job details", "company values", "condition", or "education" / "years"
+    (checked against your profile instead of your bullets).
+
+    With learned=True, your own line labels and (once trained and better than these rules) the
+    classifier in hq/line_model.py have the final say."""
     ex = _examples()
     culture = (emb @ ex["culture"].T).max(axis=1)
     condition = (emb @ ex["condition"].T).max(axis=1)
     requirement = (emb @ ex["requirement"].T).max(axis=1)
     out = []
     for i, line in enumerate(lines):
-        if _LOCATION.search(line):
+        kind = _education_or_years(line)
+        if kind:
+            out.append(kind)
+        elif _LOCATION.search(line):
             out.append("location")
         elif line.rstrip().endswith(":"):
             out.append("intro")
-        elif condition[i] >= culture[i] and condition[i] > requirement[i] + _MARGIN and condition[i] > _FLOOR:
+        elif _PROCESS.search(line):
+            out.append("hiring process")
+        elif find_salary(line) and len(line.split()) <= 14:
+            out.append("salary")
+        elif _JOB_DETAILS.match(line.strip(" -•")):
+            out.append("job details")
+        elif _POSTING_INTRO.search(line) and not _SKILL_HINT.search(_POSTING_INTRO.sub(" ", line)):
+            out.append("intro")
+        elif _is_heading(line):
+            out.append("heading")
+        elif (condition[i] >= culture[i] and condition[i] > requirement[i] + _MARGIN and condition[i] > _FLOOR
+              and not _DUTY_VERB.match(line.strip(" -•"))):
             out.append("condition")
-        elif culture[i] > requirement[i] + _MARGIN and culture[i] > _FLOOR:
+        elif culture[i] > requirement[i] + _MARGIN and culture[i] > _FLOOR and not _DUTY_VERB.match(line.strip(" -•")):
             out.append("company values")
         else:
             out.append("")
+    if learned:
+        from . import line_model
+
+        out = line_model.apply(lines, emb, out)
     return out
+
+
+def rescore(job_ids: list[str]) -> int:
+    """Rescore specific jobs now (e.g. after you label a line they contain)."""
+    if not job_ids:
+        return 0
+    with closing(connect()) as con, con:
+        con.executemany("UPDATE jobs SET score = NULL WHERE id = ?", [(j,) for j in job_ids])
+    return score_jobs()
+
+
+_MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def _month_index(text: str) -> int | None:
+    m = re.search(r"([A-Za-z]{3})[a-z]*\.?\s+(\d{4})", text)
+    if not m or m.group(1).lower()[:3] not in _MONTHS:
+        return None
+    return int(m.group(2)) * 12 + _MONTHS[m.group(1).lower()[:3]]
+
+
+def experience_months(profile) -> int:
+    """Months of work in your profile's jobs (co-ops included), overlaps counted once."""
+    months: set[int] = set()
+    now = time.localtime()
+    for section in profile.experience:
+        parts = re.split(r"\s*[–—-]\s*", section.dates, maxsplit=1)
+        start = _month_index(parts[0])
+        end = _month_index(parts[1]) if len(parts) > 1 else start
+        if parts[-1].strip().lower().startswith(("present", "current")):
+            end = now.tm_year * 12 + now.tm_mon
+        if start and end:
+            months.update(range(start, end + 1))
+    return len(months)
+
+
+_DEGREE_RANK = [("phd", r"ph\.?\s?d|doctor"), ("master", r"master|m\.\s?s\.|mba|m\.a\."),
+                ("bachelor", r"bachelor|b\.\s?s\.|b\.a\.|undergraduate|degree"), ("associate", r"associate")]
+
+
+def _degree_level(text: str) -> str:
+    for level, pattern in _DEGREE_RANK:
+        if re.search(pattern, text, re.IGNORECASE):
+            return level
+    return ""
+
+
+def profile_checks(lines_and_kinds: list[tuple[str, str]], profile) -> list[dict]:
+    """Check degree and years-of-experience lines against your education and work history."""
+    now = time.localtime().tm_year * 12 + time.localtime().tm_mon
+    done, in_progress = [], []
+    for e in profile.education:
+        finished = (_month_index(e.date) or 0) <= now
+        (done if finished else in_progress).append(e)
+    order = ["associate", "bachelor", "master", "phd"]
+    best_done = max((order.index(_degree_level(e.degree)) for e in done if _degree_level(e.degree)), default=-1)
+    months = experience_months(profile)
+    checks = []
+    for line, kind in lines_and_kinds:
+        if kind == "education":
+            need = _degree_level(line) or "bachelor"
+            pending = [e for e in in_progress if _degree_level(e.degree) and order.index(_degree_level(e.degree)) >= order.index(need)]
+            if best_done >= order.index(need):
+                e = max(done, key=lambda e: order.index(_degree_level(e.degree)) if _degree_level(e.degree) else -1)
+                checks.append({"requirement": line, "status": "meets", "note": f"{e.degree}, {e.school} ({e.date})"})
+            elif pending:
+                checks.append({"requirement": line, "status": "check",
+                               "note": f"in progress: {pending[0].degree}, expected {pending[0].date}"})
+            else:
+                label = {"phd": "PhD", "master": "master's", "bachelor": "bachelor's", "associate": "associate"}[need]
+                checks.append({"requirement": line, "status": "short", "note": f"asks for a {label} degree"})
+        elif kind == "years":
+            need = int(_YEARS_REQ.search(line).group("n"))
+            have = months / 12
+            field = re.search(r"years?\s+(?:of\s+)?(?:experience\s+)?(?:in|of|with)\s+(.+)$", line, re.IGNORECASE)
+            field_text = field.group(1).strip(" .") if field else ""
+            generic = not field_text or re.fullmatch(r"(relevant|related|professional|work|full[- ]time)?\s*(work )?"
+                                                     r"(experience|work)?", field_text, re.IGNORECASE)
+            note = f"you have about {have:.1f} years of work (co-ops included)"
+            if not generic:
+                checks.append({"requirement": line, "status": "check" if have >= need else "short",
+                               "note": note + f"; it asks specifically for {field_text}"})
+            else:
+                checks.append({"requirement": line, "status": "meets" if have >= need else "short", "note": note})
+    return checks
 
 
 def _fact_matrix(profile):
@@ -442,7 +644,22 @@ def _fact_matrix(profile):
     return ids, m
 
 
-def score_description(description: str, profile, fact_ids, fact_matrix) -> tuple[int, dict]:
+def _fact_text(section, fact) -> str:
+    return " ".join([fact.source or fact.what, " ".join(fact.tools), section.stack or ""])
+
+
+def build_lexical(profile, fact_ids):
+    """Keyword matcher with idf weights from every requirement line in your job list."""
+    from .lexical import Lexical
+
+    facts = {f.id: (s, f) for s, f in profile.all_facts()}
+    with closing(connect()) as con:
+        descriptions = [r[0] for r in con.execute("SELECT description FROM jobs")]
+    corpus = [line for d in descriptions for line in requirement_lines(d)]
+    return Lexical([_fact_text(*facts[fid]) for fid in fact_ids], corpus)
+
+
+def score_description(description: str, profile, fact_ids, fact_matrix, lexical=None) -> tuple[int, dict]:
     import numpy as np
 
     from .index import _embedder
@@ -453,17 +670,28 @@ def score_description(description: str, profile, fact_ids, fact_matrix) -> tuple
     emb = np.asarray(_embedder().encode(lines), dtype="float32")
     emb /= np.linalg.norm(emb, axis=1, keepdims=True) + 1e-9
     kinds = classify_lines(lines, emb)
-    excluded = [{"requirement": l, "reason": k} for l, k in zip(lines, kinds) if k]
+    checks = profile_checks([(l, k) for l, k in zip(lines, kinds) if k in ("education", "years")], profile)
+    excluded = [{"requirement": l, "reason": k} for l, k in zip(lines, kinds) if k and k not in ("education", "years")]
     keep = [i for i, k in enumerate(kinds) if not k]
     if not keep:
-        return 0, {"matches": [], "gaps": [], "excluded": excluded,
+        return 0, {"matches": [], "gaps": [], "excluded": excluded, "checks": checks,
                    "note": "No requirement lines found in the description."}
     lines = [lines[i] for i in keep]
     emb = emb[keep]
 
-    sims = emb @ fact_matrix.T  # lines x facts
+    sims = emb @ fact_matrix.T  # lines x facts (meaning)
+    # Keyword bonus: specific terms of the line that the fact shares (tf-idf weighted)
+    lex_hit: dict[int, list[str]] = {}
+    if lexical is not None:
+        cov = lexical.coverage(lines)
+        bonus = np.where(cov >= LEX_MIN, LEX_WEIGHT * cov, 0.0).astype("float32")
+        sims = sims + bonus
     best_idx = sims.argmax(axis=1)
     best = sims.max(axis=1)
+    if lexical is not None:
+        for i in range(len(lines)):
+            if bonus[i, best_idx[i]] > 0:
+                lex_hit[i] = lexical.shared_terms(lines[i], int(best_idx[i]))
 
     order = np.argsort(-best)
     k = min(SCORE_MAX_LINES, max(SCORE_MIN_LINES, int(np.ceil(SCORE_SHARE * len(lines)))))
@@ -472,12 +700,15 @@ def score_description(description: str, profile, fact_ids, fact_matrix) -> tuple
 
     facts = {f.id: (s, f) for s, f in profile.all_facts()}
 
-    def fact_label(fid: str) -> str:
+    def fact_label(fid: str, i: int | None = None) -> str:
         sec, fact = facts[fid]
-        return f"{sec.title}{' · ' + sec.org if sec.org else ''}: {fact.source or fact.what}"
+        label = f"{sec.title}{' · ' + sec.org if sec.org else ''}: {fact.source or fact.what}"
+        if i is not None and i in lex_hit:
+            label = f"shares {', '.join(lex_hit[i])} → " + label
+        return label
 
     matches = [
-        {"requirement": lines[i], "similarity": round(float(best[i]), 3), "fact": fact_label(fact_ids[best_idx[i]])}
+        {"requirement": lines[i], "similarity": round(float(best[i]), 3), "fact": fact_label(fact_ids[best_idx[i]], i)}
         for i in order[:TOP_LINES] if best[i] >= MATCH_FLOOR
     ]
     # Gaps: requirement-sounding lines your experience doesn't cover well
@@ -485,16 +716,31 @@ def score_description(description: str, profile, fact_ids, fact_matrix) -> tuple
         {"requirement": lines[i], "similarity": round(float(best[i]), 3)}
         for i in np.argsort(best) if best[i] < MATCH_FLOOR and _REQUIREMENT_HINT.search(lines[i])
     ][:6]
-    covered = int((best >= MATCH_FLOOR).sum())
+    # A requirement that names specific tools you use ("R or Python") counts as matched even when the
+    # wording is too vague for the meaning comparison; it's linked to a bullet that uses the tool.
+    tool_match: dict[int, str] = {}
+    for i in range(len(lines)):
+        if best[i] >= MATCH_FLOOR:
+            continue
+        hit = _tool_fact(lines[i], profile)
+        if hit:
+            tool_match[i] = hit
+    matched = best >= MATCH_FLOOR
+    for i in tool_match:
+        matched[i] = True
+    covered = int(matched.sum())
     # Every counted line, in the posting's order, with its closest fact: powers the full breakdown in the app
     all_lines = [
-        {"requirement": lines[i], "similarity": round(float(best[i]), 3),
-         "matched": bool(best[i] >= MATCH_FLOOR), "fact": fact_label(fact_ids[best_idx[i]])}
+        {"requirement": lines[i], "similarity": round(float(best[i]), 3), "matched": bool(matched[i]),
+         "fact": tool_match.get(i) or fact_label(fact_ids[best_idx[i]], i)}
         for i in range(len(lines))
     ]
+    matches += [{"requirement": lines[i], "similarity": round(float(best[i]), 3), "fact": tool_match[i]}
+                for i in tool_match][: max(0, TOP_LINES - len(matches))]
+    gaps = [g for g in gaps if g["requirement"] not in {lines[i] for i in tool_match}]
     return score, {"matches": matches, "gaps": gaps, "missing_tools": missing_tools(description, profile),
                    "requirements": len(lines), "covered": covered, "raw": round(raw, 3), "lines": all_lines,
-                   "excluded": excluded}
+                   "excluded": excluded, "checks": checks}
 
 
 def score_jobs(rescore_all: bool = False) -> int:
@@ -512,9 +758,10 @@ def score_jobs(rescore_all: bool = False) -> int:
     if not rows:
         return 0
     fact_ids, matrix = _fact_matrix(profile)
+    lexical = build_lexical(profile, fact_ids)
     with closing(connect()) as con, con:
         for r in rows:
-            score, detail = score_description(r["description"], profile, fact_ids, matrix)
+            score, detail = score_description(r["description"], profile, fact_ids, matrix, lexical)
             con.execute(
                 "UPDATE jobs SET score = ?, score_detail = ?, scored_for = ? WHERE id = ?",
                 (score, json.dumps(detail, ensure_ascii=False), fingerprint, r["id"]),

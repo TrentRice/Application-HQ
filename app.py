@@ -21,6 +21,7 @@ import streamlit as st
 
 from hq import collect as collector
 from hq import jobs
+from hq import line_model
 from hq.review import focus_text
 from hq.bookmarklet import bookmarklet, guess_org, guess_title
 from hq.paths import COVER_DOCX, JOB_DESCRIPTION, RESUME_DOCX, RESUME_REPORT, ROOT
@@ -49,6 +50,28 @@ def download_name(kind: str, report: dict | None) -> str:
     if report:
         pieces += [_file_part(report.get("company", ""), 30), _file_part(report.get("role", ""))]
     return "_".join(p for p in pieces if p) + ".docx"
+
+
+LABEL_OPTIONS = ["✅ counts", "🚫 doesn't count"]
+
+
+def _save_label(line: str, widget_key: str, job_id: str) -> None:
+    """A line toggle changed: store your label, rescore every job containing the line, maybe retrain."""
+    choice = st.session_state.get(widget_key)
+    counts = {LABEL_OPTIONS[0]: True, LABEL_OPTIONS[1]: False}.get(choice)
+    line_model.set_label(line, counts, job_id)
+    jobs.rescore(line_model.jobs_with_line(line) or [job_id])
+    if line_model.needs_training():
+        line_model.train_in_background()
+    st.toast("Label saved" if counts is not None else "Label removed")
+
+
+def label_toggle(line: str, job_id: str, where: str, my_labels: dict) -> None:
+    mine = my_labels.get(line_model.key(line))
+    default = None if mine is None else LABEL_OPTIONS[0 if mine["counts"] else 1]
+    widget_key = f"lab-{where}-{job_id}-{abs(hash(line_model.key(line)))}"
+    st.segmented_control("Does this line count?", LABEL_OPTIONS, default=default, key=widget_key,
+                         label_visibility="collapsed", on_change=_save_label, args=(line, widget_key, job_id))
 
 
 def run_step(module: str, *args: str) -> subprocess.CompletedProcess:
@@ -416,6 +439,13 @@ with jobs_tab:
                 if not detail.get("matches"):
                     st.caption("No strong matches found.")
             with right:
+                checks = detail.get("checks", [])
+                if checks:
+                    st.markdown("**Education & experience** (checked against your profile)")
+                    icons = {"meets": "✅", "check": "⚠️", "short": "❌"}
+                    for c in checks:
+                        st.markdown(f"{icons[c['status']]} {c['requirement']}  \n<small>{c['note']}</small>",
+                                    unsafe_allow_html=True)
                 st.markdown("**Possible gaps**")
                 if detail.get("missing_tools"):
                     st.markdown("Tools or methods in the posting that aren't in your bullet bank: "
@@ -435,24 +465,36 @@ with jobs_tab:
                         st.markdown(f"❌ {l['requirement']}  \n<small>closest ({l['similarity']:.2f}): "
                                     f"{l['fact']}</small>", unsafe_allow_html=True)
                 with st.expander(f"All requirements, line by line ({len(all_lines)})"):
+                    st.caption("✅/❌ = matched or not by your experience. Use the toggle on the right if a line "
+                               "isn't really a requirement (🚫) or should definitely count (✅). Your label applies "
+                               "wherever the line appears and teaches the line classifier.")
+                    my_labels = line_model.labels()
                     for l in all_lines:
                         mark = "✅" if l["matched"] else "❌"
-                        st.markdown(f"{mark} {l['requirement']}  \n<small>{l['similarity']:.2f} · "
+                        t1, t2 = st.columns([5, 2])
+                        t1.markdown(f"{mark} {l['requirement']}  \n<small>{l['similarity']:.2f} · "
                                     f"{l['fact']}</small>", unsafe_allow_html=True)
+                        with t2:
+                            label_toggle(l["requirement"], job["id"], "all", my_labels)
 
             excluded = detail.get("excluded", [])
             if excluded:
                 conditions = [x for x in excluded if x["reason"] == "condition"]
-                label = f"Not counted ({len(excluded)}): company values, location, intro lines"
+                label = f"Not counted ({len(excluded)}): company values, job details, headings, hiring process"
                 if conditions:
                     label += f", {len(conditions)} condition(s) to check"
                 with st.expander(label):
-                    st.caption("These lines aren't skills, so they don't affect the score or the matched count. "
+                    st.caption("These lines aren't skill requirements, so they don't affect the score or the matched "
+                               "count. Degree and years-of-experience lines are checked against your profile instead. "
                                "Conditions (schedule, travel, work authorization) are flagged ⚠ so you can check "
                                "them yourself.")
+                    my_labels = line_model.labels()
                     for x in excluded:
                         icon = "⚠️" if x["reason"] == "condition" else "➖"
-                        st.markdown(f"{icon} *{x['reason']}* · {x['requirement']}")
+                        t1, t2 = st.columns([5, 2])
+                        t1.markdown(f"{icon} *{x['reason']}* · {x['requirement']}")
+                        with t2:
+                            label_toggle(x["requirement"], job["id"], "ex", my_labels)
 
             with st.expander("✏️ Edit title, organization, location or description"):
                 with st.form(f"edit-{job['id']}"):
@@ -515,6 +557,22 @@ with stored_tab:
     except Exception as e:  # malformed profile.json
         st.error(f"Could not read data/profile.json: {e}")
         st.stop()
+
+    with st.expander("🧠 Line classifier (which posting lines count as requirements)"):
+        st.write(line_model.describe())
+        lm_status = line_model.status()
+        if lm_status.get("reason"):
+            st.caption(lm_status["reason"])
+        if lm_status.get("telling_phrases"):
+            st.caption("Wording it has learned means \"doesn't count\": " + ", ".join(lm_status["telling_phrases"]))
+        st.caption(f"Label lines with the toggles on any job page. Training starts at {line_model.MIN_LABELS} labels "
+                   f"(at least {line_model.MIN_PER_CLASS} of each kind) and repeats every "
+                   f"{line_model.RETRAIN_EVERY} new labels and with the daily job check. It's only used if it beats "
+                   "the built-in rules on postings it hasn't seen; your own labels always win.")
+        if st.button("Train now"):
+            with st.spinner("Training and evaluating..."):
+                result = run_step("hq.line_model", "train")
+            st.code(result.stdout[-1500:] or result.stderr[-1500:])
 
     facts = profile.all_facts()
     missing = sum(1 for _, f in facts if not f.metrics)

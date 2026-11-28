@@ -158,6 +158,14 @@ def collect() -> dict:
             n["seen"] += len(postings); n["kept"] += len(kept); n["added"] += added
 
     summary["scored"] = jobs.score_jobs() if summary["added"] else 0
+
+    # Retrain the line classifier if enough new labels have come in since last time
+    from . import line_model
+    try:
+        if line_model.needs_training():
+            summary["line_model"] = line_model.train().get("reason", "")
+    except Exception as e:  # never let this stop the job check
+        summary["errors"]["line classifier"] = str(e)
     summary["finished"] = time.time()
     STATUS_FILE.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return summary
