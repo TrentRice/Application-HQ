@@ -316,8 +316,10 @@ TOOL_TERMS = [
 ]
 
 
-def _tool_fact(line: str, profile) -> str:
-    """If the line names a tool you've used (R, Python, SQL, Tableau...), the label of a bullet that uses it."""
+def _tool_fact(line: str, profile, sims_row=None, fact_ids=None) -> str:
+    """If the line names tools you've used (R, Python, SQL, Tableau...), the label of the best bullet that
+    uses them: the closest in meaning to the line, with a small edge for covering more of the named tools
+    (sims_row: the line's similarity to each fact, in fact_ids order)."""
     named = [t for t in TOOL_TERMS + ["R"] if re.search(
         (r"(?<![A-Za-z])R(?![A-Za-z+])" if t == "R" else r"(?<![A-Za-z])" + re.escape(t) + r"s?(?![A-Za-z])"),
         line, 0 if t == "R" else re.IGNORECASE)]
@@ -326,14 +328,26 @@ def _tool_fact(line: str, profile) -> str:
     if re.match(r"\s*excel\s+(as|at|in|when|by)\b", line, re.IGNORECASE):
         named = [t for t in named if t != "Excel"]
     named = [t for t in named if not re.search(re.escape(t) + r",?\s+(inc|llc|ltd|corp)\b", line, re.IGNORECASE)]
-    for tool in named:
-        pattern = r"(?<![A-Za-z])R(?![A-Za-z+])" if tool == "R" else r"(?<![A-Za-z])" + re.escape(tool) + r"(?![A-Za-z])"
-        for section, fact in profile.all_facts():
-            text = fact.source + " " + " ".join(fact.tools) + " " + section.stack
-            if re.search(pattern, text, 0 if tool == "R" else re.IGNORECASE):
-                org = f" · {section.org}" if section.org else ""
-                return f"uses {tool} → {section.title}{org}: {fact.source or fact.what}"
-    return ""
+    if not named:
+        return ""
+    patterns = {t: (r"(?<![A-Za-z])R(?![A-Za-z+])" if t == "R" else r"(?<![A-Za-z])" + re.escape(t) + r"(?![A-Za-z])")
+                for t in named}
+    sim_of = dict(zip(fact_ids, sims_row)) if fact_ids is not None and sims_row is not None else {}
+    best = None
+    for section, fact in profile.all_facts():
+        text = fact.source + " " + " ".join(fact.tools) + " " + section.stack
+        used = [t for t, pat in patterns.items() if re.search(pat, text, 0 if t == "R" else re.IGNORECASE)]
+        if not used:
+            continue
+        # closest in meaning, with a small edge for each extra named tool it also uses ("SQL and Python")
+        rank = float(sim_of.get(fact.id, 0.0)) + 0.03 * (len(used) - 1)
+        if best is None or rank > best[0]:
+            best = (rank, used, section, fact)
+    if best is None:
+        return ""
+    _, used, section, fact = best
+    org = f" · {section.org}" if section.org else ""
+    return f"uses {' and '.join(used)} → {section.title}{org}: {fact.source or fact.what}"
 
 
 def missing_tools(description: str, profile) -> list[str]:
@@ -722,7 +736,7 @@ def score_description(description: str, profile, fact_ids, fact_matrix, lexical=
     for i in range(len(lines)):
         if best[i] >= MATCH_FLOOR:
             continue
-        hit = _tool_fact(lines[i], profile)
+        hit = _tool_fact(lines[i], profile, sims[i], fact_ids)
         if hit:
             tool_match[i] = hit
     matched = best >= MATCH_FLOOR
