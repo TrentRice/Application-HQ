@@ -1,14 +1,91 @@
 # Application HQ
 
-Paste a job description, get a tailored **one-page** resume and a cover letter as Word documents.
+A personal job-search app for sports analytics and data science roles. It finds relevant jobs, judges how well each one fits your experience, tracks your applications, and writes a tailored **one-page** resume and cover letter for any posting.
 
-Application HQ keeps your work history as structured facts, finds the ones most relevant to a job posting, and has Claude rewrite them into bullets that follow one formula:
+It runs locally on your own computer as a [Streamlit](https://streamlit.io) app and uses Claude through your existing Claude subscription. No paid API key is needed.
 
-> **[action verb] [what you did] [with what tools or methods], [impact, ideally quantified]**
+## What it does
 
-Every bullet is checked before it reaches the page. Numbers can only come from your stored facts, and the layout is measured so the resume always fits on one page.
+| | |
+|---|---|
+| **Finds jobs** | Checks 37 job boards from MLB, NHL, NFL and PWHL teams, league offices and sports-tech companies every day, runs keyword searches for roles elsewhere, and adds any posting you're viewing in one click with a browser button. |
+| **Judges fit** | Scores each job 0–100 against your experience, shows which of your bullets matches each requirement and where the gaps are, and detects experience level and salary. A Claude fit review gives an honest verdict and an application tip. |
+| **Tracks applications** | Statuses from *saved* to *offer*, applied dates, notes, and follow-up reminders. |
+| **Writes applications** | A one-page resume and a cover letter tailored to the posting, built only from your real experience, with every bullet following one formula: **[action verb] [what you did] [with what tools or methods], [impact, ideally quantified]**. |
 
-## How it works
+A typical week: open the app and new jobs from the daily check are waiting. Skim them by score, level and salary, run a Claude review on the promising ones, click **Tailor** to get the resume and cover letter, and mark the job *applied*. The app reminds you to follow up after two weeks.
+
+## The app
+
+Run `streamlit run app.py` and open http://localhost:8501. It has three tabs.
+
+### Jobs
+
+Your job feed and application tracker.
+
+- **Job list:** a sortable table with relevance score, title, organization, location, experience level, salary, status, Claude's verdict, applied date and source. Filter by status, level (defaults to Entry, Mid and Unclear) and minimum score.
+- **Tracking summary:** saved, applied, interviewing, offers and follow-ups due, with a ⏰ reminder for applications that have had no update for 14 days.
+- **Job page** (click a row):
+  - relevance score, requirements matched, level (with the reason) and salary;
+  - **where your experience matches:** each requirement next to the bullet from your bank that covers it;
+  - **possible gaps:** requirements you don't match, plus tools the posting names that appear nowhere in your experience (e.g. Stan, PyMC);
+  - **not counted:** company values, mission statements, locations and intro lines, which are left out of the score. Conditions such as schedule, travel or work authorization are flagged ⚠ for you to check;
+  - **🤖 Review fit with Claude:** see [Judging fit](#judging-fit);
+  - status, applied date and notes;
+  - **✏️ Edit:** fix the title, organization or location, or paste the full description, which rescores the job;
+  - **✨ Tailor resume & cover letter:** generates both documents for this job, with downloads named after it (e.g. `YourName_Resume_Company_Role.docx`).
+- **🔄 Check for new jobs**, **Coverage** (which organizations are collected automatically and why the others aren't), **➕ Add a job** (paste one manually), and **🔖 setup** for the browser button.
+
+### Generate
+
+Paste any job description and get the tailored resume and cover letter directly, without adding the job to your list. Includes a resume check: how full the page is, anything trimmed to fit, and bullets that could be stronger.
+
+### What's stored
+
+Everything the generator can draw on: your header, education, skill pools, and every job and project fact from your bullet bank, grouped by sub-heading. Facts without a number are flagged ⚠. **Sync bullet bank now** re-reads your Word document.
+
+## Finding jobs
+
+### Where jobs come from
+
+1. **Organization job boards (daily).** `data/job_sources.md` lists the organizations to watch. Their postings are read through official public job-board APIs: Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee and Teamtailor. Teams' own Workday careers sites are read only where their `robots.txt` allows it, and that's re-checked on every run. Some teams have several boards (e.g. the Athletics' and Phillies' separate baseball-operations and business boards), and some post through a parent company (e.g. Monumental Sports for the Capitals).
+2. **Keyword searches (daily, optional).** With a free [Adzuna](https://developer.adzuna.com) developer key, the keyword searches in `data/job_sources.md` (e.g. "sports data scientist", "baseball analyst") find roles at organizations not on the list. Results must show a sports connection, and they're labeled *adzuna*. Adzuna provides only a short preview of each description, so paste the full posting under **✏️ Edit** for an accurate score.
+3. **The "Add to Application HQ" browser button.** A bookmarklet that sends the job you're viewing, on any site, to a pre-filled "Add this job" form in the app. It reads only the page in front of you, only when you click it, and sends it only to the app on your computer. Install it from the 🔖 section of the Jobs tab. It's how postings from TeamWork Online and LinkedIn get in.
+4. **Manual entry:** ➕ **Add a job** on the Jobs tab.
+
+**LinkedIn, WorkInSports and TeamWork Online are never contacted automatically.** Their terms or bot protection don't allow it. Many pro teams post only on TeamWork Online, so its email job alerts plus the browser button are the way to cover them.
+
+### Filters
+
+Collected jobs are kept only if they pass the rules in `data/job_sources.md`, which you can edit:
+- **Title filter:** *keep* words (data, analyst, research, R&D, …), *drop* words (sales, coach, accounts payable, …), and an *always drop* list (professor, lecturer, …). Titles containing "data" or "machine learning" are kept even with a drop word, unless they hit the always-drop list.
+- **Location:** United States only, on by default. A job counts as US if any of its locations is in the US. Unclear ones like "Remote" are judged from the posting.
+- **Duplicates:** the same job posted for several locations, or listed under two company names, is kept once.
+
+Jobs you add yourself are never filtered.
+
+### The daily check
+
+New jobs are collected about once a day, when your computer logs in or when you open the Jobs tab and the last check is over 20 hours old. It runs in the background and takes about 20 seconds, and only one check ever runs at a time. **🔄 Check for new jobs** runs one on demand.
+
+To find each organization's job board after editing your list, run `python -m hq.job_boards discover`. Results are saved in `data/job_boards.json`, which you can edit by hand: add boards discovery missed, list several boards for one organization, add a display `label`, or skip one. Entries marked `"manual": true` are never changed by discovery.
+
+## Judging fit
+
+**Relevance score (0–100, free and instant).** The posting is split into requirement lines, and each line is matched against every fact in your profile with a sentence-embedding model (`all-MiniLM-L6-v2`). The score averages how well your experience covers the posting's strongest half of its requirements, so long postings don't score higher just for being long. Company-values text, locations and intro lines are excluded. The score measures how closely the wording overlaps with your bullets, not how much you'd want the job, so use it to sort and the Claude review to decide.
+
+**Level and salary (free).** The experience level (Intern, Entry, Mid, Senior, Lead/Manager, Director+, or Unclear) is read from the title, or else from the years of experience the posting asks for. Salary is detected from the posting ("$70,000 - $90,000 annually" becomes `$70,000–$90,000/yr`; budget figures are ignored), and you can edit it.
+
+**Claude fit review (one request on your Claude plan, on demand).** Claude reads the posting and your whole bullet bank and returns:
+- a verdict: 🟢 *strong fit* / 🟡 *worth applying* / 🟠 *stretch* / 🔴 *skip*;
+- what you clearly meet, each tied to specific experience;
+- the real gaps;
+- which experiences to lead with;
+- one concrete application tip.
+
+The review is saved with the job, and **Tailor** then leads with those experiences.
+
+## Writing the resume and cover letter
 
 ```
 Word bullet bank (data/*.docx) ──sync──► data/profile.json  (new/edited bullets split into formula parts)
@@ -23,7 +100,7 @@ job description ──► embed ──► rank every fact by relevance
                               │
                               ▼
          checks: strong verb · tools present · no invented numbers ·
-         stored metric used · ≤ 2 lines   ──fail──► revise (up to 2×) ──► fall back to stored wording
+         stored metric used · ≤ 2 lines   ──fail──► revise (up to 2×) ──► fall back to your wording
                               │
                               ▼
         one-page fitter: trims lowest-relevance bullets until it fits
@@ -32,62 +109,33 @@ job description ──► embed ──► rank every fact by relevance
         templates/resume_template.docx ──► output/tailored_resume.docx
 ```
 
-1. **Your Word bullet bank is the source of truth.** Edit `data/<your bullet bank>.docx` in Word. Before every Generate, `hq/bullet_bank.py` checks whether the document changed. If it did, it reads the structure (jobs, dates, projects, sub-headings, bullets) and sends only new or edited bullets to Claude, which splits each one into formula parts. Every number in those parts must appear in your original bullet. The result goes into the `experience` and `projects` sections of [`data/profile.json`](data/profile.json), which you don't edit by hand. A stored fact looks like this:
-   ```json
-   {
-     "id": "j-d-irving-ltd-1a2b3c4d",
-     "action": "Developed",
-     "what": "HR Pathfinder, a retrieval-augmented (RAG) AI agent ... giving 123 HR users cited answers",
-     "tools": ["RAG", "Copilot Studio", "SharePoint"],
-     "impact": "saving an estimated 650 hours ($23.8K net benefit) per year",
-     "metrics": ["123 HR users", "650 hours", "$23.8K net benefit"],
-     "keywords": ["LLM", "Generative AI"],
-     "source": "Developed HR Pathfinder, ... per year.",
-     "group": "HR Pathfinder (AI knowledge agent)"
-   }
-   ```
-   The `id` is a fingerprint of the bullet's text, so unchanged bullets are never reprocessed.
-2. **Facts are ranked against the job.** Each fact is embedded with `all-MiniLM-L6-v2` and stored in ChromaDB (`vectorstore/`). The job description is embedded the same way, and every fact gets a relevance score. This is retrieval-augmented generation (RAG). The index rebuilds itself whenever `profile.json` changes.
-3. **Claude picks and writes.** For each job it chooses the most relevant facts, up to that job's `max_bullets`. It picks the `projects_to_show` best projects from the pool and chooses skills from each skill pool, all as schema-validated JSON. Bullets come back in formula parts, and the code assembles them.
-4. **Every bullet is checked.** It must start with a strong past-tense verb, name tools or methods, use only numbers that appear in its source facts, use a stored metric if one exists, and fit in two lines. Failures are sent back to Claude for up to two revisions. Anything still failing falls back to your stored wording for that fact.
-5. **It's fitted to one page.** The template uses exact line spacing, and line wrapping is measured with real Arial font metrics, so page height can be calculated without Word. If the content is too long, the lowest-relevance bullets are trimmed first. Every job keeps at least one bullet.
-6. **It's rendered.** [`templates/resume_template.docx`](templates/resume_template.docx) is a [docxtpl](https://docxtpl.readthedocs.io) template that loops over jobs, projects, bullets and skills. The layout matches the November 2026 resume: contact | name | links header, Education, Technical Skills, Work Experience, Projects.
-7. **A report shows what could be stronger.** `output/resume_report.json` and the app list bullets with no quantified impact and anything trimmed to fit. Add a number to that bullet in your bullet bank and the warning goes away.
+1. **Facts are ranked against the job.** Your facts are embedded and stored in ChromaDB (`vectorstore/`), and the job description is compared against them (retrieval-augmented generation).
+2. **Claude picks and writes.** For each job on your resume it chooses the most relevant facts, up to that job's `max_bullets`. It also picks the best projects from your pool and the most relevant skills, all as schema-validated JSON in formula parts. It also reads the company and role, which name the downloads.
+3. **Every bullet is checked.** Each must start with a strong past-tense verb, name tools or methods, use only numbers from your own bullets, use a stored metric when one exists, and fit in two lines. Failures go back to Claude for up to two revisions, then fall back to your own wording.
+4. **It's fitted to one page.** The template uses exact line spacing and the text is measured with real Arial font metrics, so page height is calculated without Word. The lowest-relevance bullets are trimmed first, and every job keeps at least one.
+5. **It's rendered** into [`templates/resume_template.docx`](templates/resume_template.docx), a [docxtpl](https://docxtpl.readthedocs.io) template that loops over jobs, projects, bullets and skills.
 
-The cover letter uses the same profile and ranking, and fills `{{INTRO}}`, `{{BODY}}`, `{{WHY_COMPANY}}` and `{{CLOSING}}` in `templates/cover_letter_template.docx`, along with `{{NAME}}`, `{{LOCATION}}`, `{{PHONE}}` and `{{EMAIL}}` from your profile header (`letter_location` overrides the location line).
+The **cover letter** uses the same ranking and your original bullet wording. It fills `{{INTRO}}`, `{{BODY}}`, `{{WHY_COMPANY}}` and `{{CLOSING}}`, plus `{{NAME}}`, `{{LOCATION}}`, `{{PHONE}}` and `{{EMAIL}}` from your profile, in [`templates/cover_letter_template.docx`](templates/cover_letter_template.docx).
 
-## Project structure
+## Your experience: the bullet bank
 
-```
-Application-HQ/
-├── app.py                    Streamlit app: Generate tab + "What's stored" tab (with Sync button)
-├── requirements.txt
-├── .env                      Optional CLAUDE_MODEL / CLAUDE_EFFORT / CLAUDE_BIN, not committed
-├── data/                     Personal, git-ignored
-│   ├── <bullet bank>.docx    Your experience and projects (edit this in Word)
-│   ├── profile.json          Header, education, skills, settings (edit) + synced facts (generated)
-│   └── job_description.txt   Latest pasted job posting (written by the app)
-├── examples/                 Fictional profile and bullet bank to copy into data/
-├── hq/
-│   ├── profile.py            Profile data model
-│   ├── bullet_bank.py        Syncs the Word bullet bank into profile.json
-│   ├── index.py              Vector index + relevance ranking
-│   ├── bullets.py            Bullet formula and checks
-│   ├── layout.py             Page geometry and one-page measurement
-│   ├── build_template.py     Generates templates/resume_template.docx
-│   ├── resume.py             Resume pipeline
-│   ├── cover_letter.py       Cover letter pipeline
-│   └── llm.py                Calls Claude via the Claude Code CLI (structured output)
-├── templates/
-│   ├── resume_template.docx
-│   └── cover_letter_template.docx
-├── vectorstore/              Generated index (not committed)
-└── output/                   Generated .docx, JSON and report (git-ignored)
-```
+Your **Word bullet bank** in `data/` is the source of truth for jobs and projects. Edit it in Word and save. The next Generate or Tailor syncs it automatically, or click **Sync bullet bank now**. Only new or edited bullets are sent to Claude, which splits each into formula parts (action / what / tools / impact / metrics). Every number in those parts must appear in your original bullet. Each fact keeps your original wording, and its ID is a fingerprint of the text, so unchanged bullets are never reprocessed.
+
+Keep the document's structure so the importer can read it:
+- **Jobs:** a Heading 2 of the form `Company – Job Title`, then a line with the dates (e.g. `May 2026 – Aug 2026 · Halifax, NS`).
+- **Project groups:** a Heading 2 containing "Projects" (e.g. `Personal Projects`). Each project is a Heading 3 followed by a `dates · tools` line.
+- **Sub-headings:** Heading 3 inside a job, or Heading 4 inside a project, group related bullets. A bold "Resume one-liners" line marks a project's preferred summary bullets.
+- **Bullets:** any bulleted list item, including Word's "List Bullet" style. Start each with a past-tense verb and include numbers where you have them. Numbers in your bullets are the only numbers the generator can use.
+
+Other settings live in `data/profile.json` and are edited by hand:
+- **`header`, `education`:** printed as-is on every resume. `letter_location` optionally sets a different location line for the cover letter.
+- **`skills`:** each group has a `pool` and `max_items`. The most relevant items are chosen per job, and each group always fits on one line.
+- **`section_settings`:** per-job overrides keyed by section id, e.g. `{"ns-health": {"max_bullets": 2}}`. Jobs default to 2 bullets and projects to 1. You can also override a printed `title`.
+- **`projects_to_show`:** how many projects appear on each resume.
 
 ## Setup
 
-You need Python 3.10 or newer, and Claude Code signed in with your Claude Pro or Max account.
+You need Python 3.10 or newer, and Claude Code signed in with a Claude Pro or Max account.
 
 ```bash
 python3 -m venv .venv
@@ -97,22 +145,17 @@ python -m hq.llm                   # should print "ready"
 
 cp examples/profile.example.json data/profile.json   # then edit header, education, skills
 cp examples/bullet_bank.example.docx data/           # or put your own bullet bank .docx in data/
+cp examples/job_sources.example.md data/job_sources.md   # organizations to watch, searches and filters
+python -m hq.job_boards discover                     # find job boards for those organizations
 ```
 
-No API key is needed. The app finds the `claude` command on your PATH, or the copy that ships with the Claude Code VS Code extension. If it can't find either, install Claude Code (https://claude.com/claude-code) or set `CLAUDE_BIN=/path/to/claude` in `.env`. The first run downloads the embedding model, which takes about a minute.
+The app finds the `claude` command on your PATH, or the copy that ships with the Claude Code VS Code extension. If it can't find either, install [Claude Code](https://claude.com/claude-code) or set `CLAUDE_BIN=/path/to/claude` in `.env`. The first run downloads the embedding model, which takes about a minute.
 
-### Private files (not in this repo)
-
-This repo is the working tool I use for my own job applications. Some of the files it reads and produces contain my personal details, so they're kept on my machine and excluded from GitHub by `.gitignore`:
-
-| File | What it is |
-|---|---|
-| `data/profile.json` | My contact details, education, skill pools and the facts synced from my bullet bank |
-| `data/<bullet bank>.docx` | My full experience bullet bank: every job and project |
-| `data/job_description.txt` | The job posting I'm currently applying to |
-| `output/` | The resumes, cover letters and reports the app generates |
-
-They're missing here on purpose, not by accident. To see how they're structured, or to run the app yourself, start from the fictional versions in [`examples/`](examples/) (copied into `data/` in the setup steps above). The templates contain only placeholders: name, location, phone and email are filled in from `data/profile.json` when a document is generated, so no personal details are stored in the committed files.
+**Optional keyword searches:** get a free key at [developer.adzuna.com](https://developer.adzuna.com) and add it to `.env`:
+```
+ADZUNA_APP_ID=...
+ADZUNA_APP_KEY=...
+```
 
 ## Usage
 
@@ -121,46 +164,86 @@ source .venv/bin/activate
 streamlit run app.py
 ```
 
-Open http://localhost:8501. This isn't a public website: `localhost` means the app is running on your own computer, so the link only works on the machine that ran the command, and only while that command is running. [`.streamlit/config.toml`](.streamlit/config.toml) also restricts the app to this computer, so other devices on the same Wi-Fi can't open it either. For me, that link is my private copy of the tool running on my laptop. There's no hosted version to visit.
+Open http://localhost:8501. This isn't a public website: `localhost` means the app is running on your own computer, so the link only works on the machine that ran the command, and only while it's running. [`.streamlit/config.toml`](.streamlit/config.toml) also restricts the app to this computer, so other devices on the same Wi-Fi can't open it. On my laptop it starts automatically at login, but there's no hosted version to visit.
 
-- **Generate tab:** paste a job description and click **Generate**. Then download the resume and cover letter, and review the resume check (page fill, trimmed items, bullets that could be stronger).
-- **What's stored tab:** shows every job, project, fact, metric and skill pool the generator can use. Facts without a metric are flagged ⚠.
-
-Without the UI, from the repo root:
+Everything also works from the command line, run from the repo root:
 
 ```bash
-python -m hq.bullet_bank     # sync the Word bullet bank (add --force to re-read it)
-python -m hq.resume          # → output/tailored_resume.docx
-python -m hq.cover_letter    # → output/tailored_cover_letter.docx
-python -m hq.index "query"   # rebuild the index and test a search
-python -m hq.llm             # check that Claude Code is reachable and signed in
+python -m hq.collect                 # check job boards and keyword searches now (--if-stale: only if not checked today)
+python -m hq.job_boards discover     # find organizations' job boards (--redo to re-check all)
+python -m hq.jobs score              # score new jobs (--all to rescore everything)
+python -m hq.review <job id>         # Claude's fit review for one job
+python -m hq.bullet_bank             # sync the Word bullet bank (--force to re-read it)
+python -m hq.resume                  # resume for data/job_description.txt → output/tailored_resume.docx
+python -m hq.cover_letter            # cover letter → output/tailored_cover_letter.docx
+python -m hq.index "query"           # rebuild the experience index and test a search
+python -m hq.llm                     # check that Claude Code is reachable and signed in
 ```
 
-## Updating your experience
+## Private files (not in this repo)
 
-**Edit your Word bullet bank** in `data/` and save it. The next Generate syncs it automatically, or click **Sync bullet bank now** on the What's stored tab. Only new or edited bullets are processed, so small edits take seconds.
+This repo is the working tool I use for my own job search. Files containing my personal details stay on my machine and are excluded from GitHub by `.gitignore`:
 
-Keep the document's structure so the importer can read it:
-- **Jobs:** a Heading 2 of the form `Company – Job Title`, then a line with the dates (e.g. `May 2026 – Aug 2026 · Halifax, NS`).
-- **Project groups:** a Heading 2 containing "Projects" (e.g. `Personal Projects`). Each project is a Heading 3 followed by a `dates · tools` line.
-- **Sub-headings:** Heading 3 inside a job, or Heading 4 inside a project, group related bullets. A bold "Resume one-liners" line marks a project's preferred summary bullets.
-- **Bullets:** any bulleted list item. Start each with a past-tense verb and include numbers where you have them. Numbers in your bullets are the only numbers the generator can use.
+| File | What it is |
+|---|---|
+| `data/profile.json` | My contact details, education, skill pools and the facts synced from my bullet bank |
+| `data/<bullet bank>.docx` | My full experience bullet bank: every job and project |
+| `data/jobs.db` | My job list, scores, Claude reviews, statuses and notes |
+| `data/job_sources.md`, `data/job_boards.json` | The organizations I'm watching and their job boards |
+| `data/job_description.txt` | The posting I most recently tailored for |
+| `output/` | The resumes, cover letters and reports the app generates |
 
-Other settings live in [`data/profile.json`](data/profile.json) and are edited by hand:
-- **`header`, `education`:** printed as-is on every resume.
-- **`skills`:** each group has a `pool` and `max_items`. The most relevant items are chosen per job, and each group always fits on one line.
-- **`section_settings`:** per-job overrides keyed by section id, e.g. `{"ns-health": {"max_bullets": 2}}`. Jobs default to 2 bullets and projects to 1. You can also override a printed `title`.
-- **`projects_to_show`:** how many projects appear on each resume.
+They're missing here on purpose. To see how they're structured, or to run the app yourself, start from the fictional versions in [`examples/`](examples/). The templates contain only placeholders: name, location, phone and email are filled in from `data/profile.json` when a document is generated, so no personal details are stored in the committed files.
+
+## Project structure
+
+```
+Application-HQ/
+├── app.py                    Streamlit app: Jobs, Generate and What's stored tabs
+├── requirements.txt          Pinned dependencies
+├── .streamlit/config.toml    Restricts the app to this computer (localhost)
+├── .env                      Optional settings and keys (CLAUDE_*, ADZUNA_*), not committed
+├── data/                     Personal, git-ignored (see above)
+├── examples/                 Fictional profile, bullet bank and job sources to start from
+├── hq/
+│   ├── profile.py            Profile data model
+│   ├── bullet_bank.py        Syncs the Word bullet bank into profile.json
+│   ├── index.py              Experience index (ChromaDB) and relevance ranking
+│   ├── bullets.py            Bullet formula and checks
+│   ├── layout.py             Page geometry and one-page measurement
+│   ├── build_template.py     Generates templates/resume_template.docx
+│   ├── resume.py             Resume pipeline
+│   ├── cover_letter.py       Cover letter pipeline
+│   ├── jobs.py               Job storage, relevance scoring, level, salary and tracking
+│   ├── review.py             Claude's fit review for a job
+│   ├── job_sources.py        Reads data/job_sources.md (organizations, searches, filters)
+│   ├── job_boards.py         Finds and reads organizations' public job boards
+│   ├── collect.py            The job check: boards + keyword searches into your list
+│   ├── adzuna.py             Keyword searches through Adzuna's job search API
+│   ├── locations.py          US location check
+│   ├── bookmarklet.py        The "Add to Application HQ" browser button
+│   └── llm.py                Calls Claude via the Claude Code CLI (structured output)
+├── templates/
+│   ├── resume_template.docx
+│   └── cover_letter_template.docx
+├── vectorstore/              Generated experience index (not committed)
+└── output/                   Generated documents and reports (git-ignored)
+```
 
 ## Changing the resume design
 
 The template is generated by `python -m hq.build_template` from the sizes and spacing in [`hq/layout.py`](hq/layout.py). To change the design, edit those constants and rebuild. That keeps the one-page measurement accurate.
 
-You can also restyle `templates/resume_template.docx` in Word directly, for example colors or bold. Keep every `{{ }}` and `{%p %}` tag intact. If you change font, size, margins or spacing, mirror the change in `layout.py`, or the one-page check will drift.
+You can also restyle `templates/resume_template.docx` in Word directly, for example colors or bold. Keep every `{{ }}` and `{%p %}` tag intact. If you change the font, size, margins or spacing, mirror the change in `layout.py`, or the one-page check will drift.
 
 ## Model
 
-Claude runs through the Claude Code CLI in headless mode (`claude -p`), using your Claude subscription instead of a paid API key, so usage counts against your plan's limits. A resume plus a cover letter takes about 3–4 requests and roughly a minute. This is meant for personal use on your own machine. To share the tool with other people, switch `hq/llm.py` to the Claude API with an API key.
+Claude runs through the Claude Code CLI in headless mode (`claude -p`), using your Claude subscription rather than a paid API key, so usage counts against your plan's limits.
+- **Resume plus cover letter:** about 3–4 requests and roughly a minute.
+- **Fit review:** 1 request, about 30 seconds.
+- **Bullet bank sync:** about 1 request per 20 new or edited bullets.
+
+Scoring, level and salary detection and job collection don't use Claude at all. This setup is meant for personal use on your own machine. To share the tool with other people, switch `hq/llm.py` to the Claude API with an API key.
 
 Each request runs with no tools, no MCP servers, no settings or hooks, and no saved session. The answer is constrained with `--json-schema` and validated against the pydantic schemas in `hq/`.
 
@@ -168,3 +251,7 @@ Optional `.env` settings:
 - `CLAUDE_MODEL=...` picks a model (default: your Claude Code default), for example `sonnet` to save plan usage.
 - `CLAUDE_EFFORT=low|medium|high` sets thinking depth (default: `medium`).
 - `CLAUDE_BIN=...` gives the path to the `claude` executable.
+
+## Data sources
+
+Job postings come from organizations' public job boards, via the hiring systems' official APIs, and from [Adzuna](https://www.adzuna.com) (keyword searches). Each posting links back to the original, and applications happen on the employer's own site.

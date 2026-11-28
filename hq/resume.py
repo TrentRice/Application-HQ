@@ -128,6 +128,8 @@ RULES
 - Keep proper names of products and projects (e.g. HR Pathfinder, Interview HQ) instead of generic descriptions.
 - Each fact's "original" is the candidate's own bullet. Condense it to fit; never add to it.
 - For projects, facts marked one_liner are the candidate's preferred summary bullets; favor them.
+- If the job description ends with a "CANDIDATE FOCUS" note, it comes from a fit review of this job:
+  favor facts from the experiences it names, as long as they are relevant. That note is not part of the posting.
 - Mirror the job description's keywords where they truthfully describe the work (ATS).
 {feedback}"""
 
