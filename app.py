@@ -22,6 +22,7 @@ import streamlit as st
 from hq import collect as collector
 from hq import jobs
 from hq import line_model
+from hq import skills as skill_stats
 from hq.review import focus_text
 from hq.bookmarklet import bookmarklet, guess_org, guess_title
 from hq.paths import COVER_DOCX, JOB_DESCRIPTION, RESUME_DOCX, RESUME_REPORT, ROOT
@@ -150,7 +151,7 @@ def show_results(job_id: str | None) -> None:
 st.set_page_config(page_title="Application HQ", page_icon="📄", layout="wide")
 st.title("📄 Application HQ")
 
-jobs_tab, generate_tab, stored_tab = st.tabs(["Jobs", "Generate", "What's stored"])
+jobs_tab, skills_tab, generate_tab, stored_tab = st.tabs(["Jobs", "Skills", "Generate", "What's stored"])
 
 # ---- Jobs ---------------------------------------------------------------------------
 with jobs_tab:
@@ -619,3 +620,105 @@ with stored_tab:
     st.markdown("#### Project pool")
     for s in profile.projects:
         show(s, "🛠")
+
+
+# ---- Skills ------------------------------------------------------------------------
+with skills_tab:
+    import altair as alt
+
+    all_jobs_s = jobs.list_jobs()
+    if not all_jobs_s:
+        st.info("No jobs yet. Skills appear here once your job list has postings.")
+    else:
+        for j in all_jobs_s:
+            j["job_type"] = skill_stats.job_type(j["title"], j["description"])
+        present_types = [t for t in skill_stats.JOB_TYPES if any(j["job_type"] == t for j in all_jobs_s)]
+
+        s1, s2, s3, s4, s5 = st.columns([2, 2, 2, 2, 1])
+        lv = s1.multiselect("Level", jobs.LEVELS, default=["Entry", "Mid", "Unclear"], key="sk-level")
+        jt = s2.multiselect("Job type", present_types, default=present_types, key="sk-type",
+                            help="Read from the title and posting (e.g. \"(Seasonal)\", \"Intern\"); "
+                                 "anything not stated counts as full-time")
+        stt = s3.multiselect("Status", jobs.STATUSES, default=jobs.ACTIVE_STATUSES, key="sk-status")
+        cats = s4.multiselect("Skill category", skill_stats.CATEGORIES, default=skill_stats.CATEGORIES,
+                              key="sk-cat")
+        top_n = s5.number_input("Show top", 5, 60, 15, step=5, key="sk-top")
+
+        chosen = [j for j in all_jobs_s if j["level"] in lv and j["job_type"] in jt and j["status"] in stt]
+        if not chosen:
+            st.info("No postings match these filters.")
+        else:
+            try:
+                mine = skill_stats.your_skills(load_profile())
+            except SystemExit:
+                mine = set()
+            head, rows = skill_stats.summarize(chosen, mine)
+            base_head, _ = skill_stats.summarize(all_jobs_s, mine)
+            rows = [r for r in rows if r["Category"] in cats]
+
+            k1, k2, k3 = st.columns(3)
+            narrowed = len(chosen) < len(all_jobs_s)
+            k1.metric("Postings matched", head["postings"],
+                      help=f"Out of {len(all_jobs_s)} jobs in your list")
+            k2.metric("Avg skills per posting", f"{head['avg_skills']:.1f}",
+                      delta=(f"{head['avg_skills'] - base_head['avg_skills']:+.1f} vs all your postings"
+                             if narrowed else None), delta_color="off")
+            if head["median_salary"]:
+                d = (head["median_salary"] - base_head["median_salary"]) if narrowed and base_head["median_salary"] else None
+                k3.metric("Median salary (annualized)", f"${head['median_salary'] / 1000:.1f}K",
+                          delta=(f"{'+' if d >= 0 else '-'}${abs(d) / 1000:.1f}K vs all your postings"
+                                 if d is not None else None), delta_color="off",
+                          help=f"From the {head['with_salary']} matched postings that list pay; "
+                               "hourly pay counted as 2,080 hours a year")
+            else:
+                k3.metric("Median salary (annualized)", "N/A", help="None of the matched postings list pay")
+
+            if not rows:
+                st.info("None of the skills in these categories appear in the matched postings.")
+            else:
+                dark = getattr(getattr(st.context, "theme", None), "type", "dark") != "light"
+                have_c, gap_c = ("#338ced", "#e76624") if dark else ("#257de0", "#f47230")
+                ink = "#efefef" if dark else "#191919"
+                have, gap = "In your bullets", "Not in your bullets"
+                df = pd.DataFrame(rows[: int(top_n)])
+                df["Yours"] = df["In your bullets"].map({True: have, False: gap})
+                df["Demand"] = df.apply(lambda r: f"{r['Share']:.0%} of postings ({r['Jobs']})", axis=1)
+                df["Label"] = df["Share"].map(lambda x: f"{x:.0%}")
+                df["Pay"] = df.apply(lambda r: (f"${r['Median salary'] / 1000:.0f}K/yr median "
+                                                f"({r['Salaries listed']} listing pay)") if r["Median salary"]
+                                     else f"not enough listed ({r['Salaries listed']})", axis=1)
+
+                st.markdown("#### Top skills in your job postings")
+                order = list(df["Skill"])
+                y = alt.Y("Skill:N", sort=order, title=None, axis=alt.Axis(labelLimit=280, ticks=False, domain=False))
+                x = alt.X("Share:Q", title="Share of postings", axis=alt.Axis(format="%", tickCount=5),
+                          scale=alt.Scale(domain=[0, min(1.0, float(df["Share"].max()) * 1.15)]))
+                tip = [alt.Tooltip("Skill:N"), alt.Tooltip("Category:N"), alt.Tooltip("Demand:N", title="Demand"),
+                       alt.Tooltip("Pay:N", title="Salary"), alt.Tooltip("Yours:N", title="Your bullets")]
+                bars = alt.Chart(df).mark_bar(cornerRadiusEnd=4, size=18).encode(
+                    y=y, x=x, tooltip=tip,
+                    color=alt.Color("Yours:N", scale=alt.Scale(domain=[have, gap], range=[have_c, gap_c]),
+                                    legend=alt.Legend(title=None, orient="top")))
+                labels = alt.Chart(df).mark_text(align="left", dx=6, color=ink).encode(
+                    y=y, x="Share:Q", text="Label:N", tooltip=tip)
+                st.altair_chart((bars + labels).properties(height=30 * len(df) + 40), width="stretch")
+
+                gaps = [r["Skill"] for r in rows if not r["In your bullets"]][:5]
+                if gaps:
+                    st.caption("Most-requested skills that don't appear in your bullet bank: " + ", ".join(gaps)
+                               + ". If you have them, a bullet that says so raises your scores on these postings.")
+
+                with st.expander(f"Table view: all {len(rows)} skills"):
+                    st.dataframe(
+                        pd.DataFrame(rows)[["Skill", "Category", "Share", "Jobs", "Median salary",
+                                            "Salaries listed", "In your bullets"]],
+                        hide_index=True, width="stretch",
+                        column_config={
+                            "Share": st.column_config.ProgressColumn("Share of postings", format="percent",
+                                                                     min_value=0, max_value=1),
+                            "Median salary": st.column_config.NumberColumn("Median salary (annualized)",
+                                                                           format="$%.0f"),
+                            "In your bullets": st.column_config.CheckboxColumn("In your bullets"),
+                        })
+                st.caption("A skill counts once per posting. Skills are matched by name in the posting text "
+                           "(hq/skills.py), so a posting that describes a skill without naming it isn't counted.")

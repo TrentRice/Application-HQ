@@ -9,15 +9,16 @@ It runs locally on your own computer as a [Streamlit](https://streamlit.io) app 
 | | |
 |---|---|
 | **Finds jobs** | Checks 37 job boards from MLB, NHL, NFL and PWHL teams, league offices and sports-tech companies every day, runs keyword searches for roles elsewhere, and adds any posting you're viewing in one click with a browser button. |
-| **Judges fit** | Scores each job 0–100 against your experience, shows which of your bullets matches each requirement and where the gaps are, and detects experience level and salary. A Claude fit review gives an honest verdict and an application tip. |
+| **Judges fit** | Scores each job 0–100 against your experience by meaning and by keywords, shows which of your bullets matches each requirement and where the gaps are, checks degree and years-of-experience lines against your profile, and detects experience level and salary. It learns which posting lines are real requirements from your own labels. A Claude fit review gives an honest verdict and an application tip. |
+| **Shows the market** | Which skills your postings ask for most, what those jobs pay, and which of those skills are missing from your bullet bank. |
 | **Tracks applications** | Statuses from *saved* to *offer*, applied dates, notes, and follow-up reminders. |
 | **Writes applications** | A one-page resume and a cover letter tailored to the posting, built only from your real experience, with every bullet following one formula: **[action verb] [what you did] [with what tools or methods], [impact, ideally quantified]**. |
 
-A typical week: open the app and new jobs from the daily check are waiting. Skim them by score, level and salary, run a Claude review on the promising ones, click **Tailor** to get the resume and cover letter, and mark the job *applied*. The app reminds you to follow up after two weeks.
+A typical week: open the app and new jobs from the daily check are waiting. Skim them by score, level and salary, run a Claude review on the promising ones, click **Tailor** to get the resume and cover letter, and mark the job *applied*. The app reminds you to follow up after two weeks. Now and then, check the Skills tab for skills your postings keep asking for that your bullet bank doesn't mention yet.
 
 ## The app
 
-Run `streamlit run app.py` and open http://localhost:8501. It has three tabs.
+Run `streamlit run app.py` and open http://localhost:8501. It has four tabs.
 
 ### Jobs
 
@@ -27,14 +28,20 @@ Your job feed and application tracker.
 - **Tracking summary:** saved, applied, interviewing, offers and follow-ups due, with a ⏰ reminder for applications that have had no update for 14 days.
 - **Job page** (click a row):
   - relevance score, requirements matched, level (with the reason) and salary;
-  - **where your experience matches:** each requirement next to the bullet from your bank that covers it;
+  - **where your experience matches:** each requirement next to the bullet from your bank that covers it, and why (meaning, shared keywords such as *"shares etl, load"*, or a tool you've used such as *"uses SQL"*);
+  - **education & experience:** degree and years-of-experience lines checked against your education and job dates (✅ meets, ⚠️ in progress or a specific field, ❌ short);
   - **possible gaps:** requirements you don't match, plus tools the posting names that appear nowhere in your experience (e.g. Stan, PyMC);
-  - **not counted:** company values, mission statements, locations and intro lines, which are left out of the score. Conditions such as schedule, travel or work authorization are flagged ⚠ for you to check;
+  - **all requirements, line by line,** each with a **✅ counts / 🚫 doesn't count** toggle (see [Line labels](#judging-fit));
+  - **not counted:** lines left out of the score, with the reason: company values, headings, job details ("Reports to:", "FLSA status:"), hiring-process and pay text, locations, intros, *marked by you*, or *not a requirement (learned)*. Conditions such as schedule, travel or work authorization are flagged ⚠ for you to check;
   - **🤖 Review fit with Claude:** see [Judging fit](#judging-fit);
   - status, applied date and notes;
   - **✏️ Edit:** fix the title, organization or location, or paste the full description, which rescores the job;
   - **✨ Tailor resume & cover letter:** generates both documents for this job, with downloads named after it (e.g. `YourName_Resume_Company_Role.docx`).
 - **🔄 Check for new jobs**, **Coverage** (which organizations are collected automatically and why the others aren't), **➕ Add a job** (paste one manually), and **🔖 setup** for the browser button.
+
+### Skills
+
+The skills your job postings ask for most: share of postings, number of postings, and the median annualized salary of those that list pay, with each bar colored by whether the skill appears in your bullet bank. Filter by level, job type (read from the posting: full-time, internship, seasonal and so on), status and skill category. A table view lists every skill (`hq/skills.py`).
 
 ### Generate
 
@@ -43,6 +50,8 @@ Paste any job description and get the tailored resume and cover letter directly,
 ### What's stored
 
 Everything the generator can draw on: your header, education, skill pools, and every job and project fact from your bullet bank, grouped by sub-heading. Facts without a number are flagged ⚠. **Sync bullet bank now** re-reads your Word document.
+
+The **🧠 Line classifier** section shows how many lines you've labeled, whether the classifier is in use and how it compares with the built-in rules, the wording it has learned means "doesn't count", and a **Train now** button.
 
 ## Finding jobs
 
@@ -72,11 +81,16 @@ To find each organization's job board after editing your list, run `python -m hq
 
 ## Judging fit
 
-**Relevance score (0–100, free and instant).** The posting is split into requirement lines, and each line is matched against every fact in your profile with a sentence-embedding model (`all-MiniLM-L6-v2`). The score averages how well your experience covers the posting's strongest half of its requirements, so long postings don't score higher just for being long. Company-values text, locations and intro lines are excluded. The score measures how closely the wording overlaps with your bullets, not how much you'd want the job, so use it to sort and the Claude review to decide.
+**Relevance score (0–100, free and instant).** The posting is split into lines. Lines that aren't skill requirements are set aside (see *Which lines count* below), and each remaining requirement is matched to the closest bullet in your bank. The score averages how well your experience covers the posting's strongest half of its requirements, so long postings don't score higher just for being long. It measures how closely a posting overlaps with your bullets, not how much you'd want the job, so use it to sort and the Claude review to decide.
 
-**Keyword matching.** On top of the embeddings, a line gets a bonus when one of your bullets contains a large share of its specific words, weighted by how rare each word is across your postings (tf-idf), so "ETL" or "Statcast" counts and "experience" doesn't (`hq/lexical.py`).
+**How a requirement is matched to a bullet.** Every bullet is compared with the requirement, and the highest combined similarity wins:
+1. **Meaning:** both are embedded with a sentence-embedding model (`all-MiniLM-L6-v2`) and compared by cosine similarity. A bullet's embedding also includes its job or project title, sub-heading, tools, impact and keywords.
+2. **Keywords:** a bullet gets a bonus of up to +0.2 when it contains at least 35% of the line's specific words, weighted by how rare each word is across your postings (tf-idf). "ETL" or "Statcast" counts; filler like "experience" or "skills" never does. Words are stemmed, so "modeling" and "models" match, and at least two must be shared (`hq/lexical.py`).
+3. **Matched or not:** a combined similarity of 0.40 or more counts as matched. A line below that which names a tool you've used ("R or Python", "SQL") still counts, linked to the most relevant bullet that uses the tool.
 
-**Line labels and the line classifier.** Each line on a job page has a ✅ counts / 🚫 doesn't count toggle. Your label applies wherever that line appears and takes effect immediately. Once you've labeled 150 lines (at least 25 of each kind), a logistic regression on each line's embedding and wording is trained and evaluated with cross-validation grouped by job. It replaces the built-in rules for deciding which lines count only if it beats them on postings it hasn't seen. It retrains every 25 labels and with the daily check, and its status is on the What's stored tab (`hq/line_model.py`).
+**Which lines count.** Built-in rules set aside headings, job details, hiring-process and pay text, locations, intros, company-values text and conditions. Degree and years-of-experience lines are checked against your profile instead of your bullets.
+
+**Line labels and the line classifier.** Each line on a job page has a ✅ counts / 🚫 doesn't count toggle. Your label applies wherever that line appears, rescores those jobs immediately, and always wins. Once you've labeled 150 lines (at least 25 of each kind), a logistic regression is trained on each line's embedding and its word and phrase tf-idf, with the lines the rules classify confidently as extra examples. It's evaluated with cross-validation grouped by job, so it's always tested on postings it hasn't seen, and it replaces the rules only if it finds "doesn't count" lines better (F1). Even then it decides only when it's at least 60% sure. It retrains every 25 new labels and with the daily check (`hq/line_model.py`).
 
 **Level and salary (free).** The experience level (Intern, Entry, Mid, Senior, Lead/Manager, Director+, or Unclear) is read from the title, or else from the years of experience the posting asks for. Salary is detected from the posting ("$70,000 - $90,000 annually" becomes `$70,000–$90,000/yr`; budget figures are ignored), and you can edit it.
 
@@ -193,7 +207,8 @@ This repo is the working tool I use for my own job search. Files containing my p
 |---|---|
 | `data/profile.json` | My contact details, education, skill pools and the facts synced from my bullet bank |
 | `data/<bullet bank>.docx` | My full experience bullet bank: every job and project |
-| `data/jobs.db` | My job list, scores, Claude reviews, statuses and notes |
+| `data/jobs.db` | My job list, scores, Claude reviews, statuses, notes and line labels |
+| `data/line_model.pkl`, `data/line_model.json` | The line classifier trained on my labels, and its evaluation |
 | `data/job_sources.md`, `data/job_boards.json` | The organizations I'm watching and their job boards |
 | `data/job_description.txt` | The posting I most recently tailored for |
 | `output/` | The resumes, cover letters and reports the app generates |
@@ -204,7 +219,7 @@ They're missing here on purpose. To see how they're structured, or to run the ap
 
 ```
 Application-HQ/
-├── app.py                    Streamlit app: Jobs, Generate and What's stored tabs
+├── app.py                    Streamlit app: Jobs, Skills, Generate and What's stored tabs
 ├── requirements.txt          Pinned dependencies
 ├── .streamlit/config.toml    Restricts the app to this computer (localhost)
 ├── .env                      Optional settings and keys (CLAUDE_*, ADZUNA_*), not committed
@@ -223,6 +238,7 @@ Application-HQ/
 │   ├── review.py             Claude's fit review for a job
 │   ├── lexical.py            Keyword (tf-idf) matching of requirement lines to your bullets
 │   ├── line_model.py         Your line labels and the classifier trained on them
+│   ├── skills.py             Skill demand, job type and salary stats for the Skills tab
 │   ├── job_sources.py        Reads data/job_sources.md (organizations, searches, filters)
 │   ├── job_boards.py         Finds and reads organizations' public job boards
 │   ├── collect.py            The job check: boards + keyword searches into your list
@@ -250,7 +266,7 @@ Claude runs through the Claude Code CLI in headless mode (`claude -p`), using yo
 - **Fit review:** 1 request, about 30 seconds.
 - **Bullet bank sync:** about 1 request per 20 new or edited bullets.
 
-Scoring, level and salary detection and job collection don't use Claude at all. This setup is meant for personal use on your own machine. To share the tool with other people, switch `hq/llm.py` to the Claude API with an API key.
+Scoring, keyword matching, the line classifier, the Skills tab, level and salary detection and job collection don't use Claude at all. This setup is meant for personal use on your own machine. To share the tool with other people, switch `hq/llm.py` to the Claude API with an API key.
 
 Each request runs with no tools, no MCP servers, no settings or hooks, and no saved session. The answer is constrained with `--json-schema` and validated against the pydantic schemas in `hq/`.
 
