@@ -228,6 +228,9 @@ For each bullet return:
   (e.g. "Power BI", "SQL", "k-means"). If the bullet names none, you may use ones from
   its project tools list that clearly apply; otherwise return an empty list.
 - impact: the result or outcome clause in the bullet's own words, or "" if there is none.
+  For analysis or findings bullets (e.g. "Identified...", "Showed...", "Found..."), the
+  finding itself is the result: put the finding (what was identified or shown, with its
+  numbers) in impact and keep only the method or scope in what.
 - metrics: every quantity in the bullet as a short phrase, copied exactly
   (e.g. "650 hours saved per year", "ROC-AUC 0.73"). Empty list if none.
 - keywords: 3-6 skill or domain keywords a recruiter would search for.
